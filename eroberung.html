@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Eroberung</title>
+<meta name="claude:search" content="Echtzeit-Eroberungsspiel im Browser im Stil von Frontwars und OpenFront. Man erobert Gebiete auf einer Karte gegen bis zu 100 Computergegner (Bots), deren Anzahl vor dem Start eingestellt wird. Mit Inseln, Städten (Gold), Schiffen für Überfahrten, Truppen und Rangliste.">
+<style>
+:root{--bg:#eef0f3;--fg:#14171c;--card:#fff;--mut:#5b6572;--ac:#e0a100;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1117;--fg:#e8ecf1;--card:#171c24;--mut:#8b96a5}}
+:root[data-theme="dark"]{--bg:#0d1117;--fg:#e8ecf1;--card:#171c24;--mut:#8b96a5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:12px}
+h1{margin:8px 0 4px;font-size:26px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin:10px 0}
+.mut{color:var(--mut)}
+button{font:inherit;border:0;border-radius:10px;padding:10px 16px;background:var(--ac);color:#111;font-weight:600;cursor:pointer}
+button.s{background:var(--card);color:var(--fg);border:1px solid var(--mut);padding:6px 12px}
+button.s.on{background:var(--ac);color:#111;border-color:var(--ac)}
+input[type=range]{width:100%;accent-color:var(--ac)}
+#game{display:none}
+.hud{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin-bottom:8px}
+.hud b{font-size:17px}
+canvas{width:100%;display:block;image-rendering:pixelated;border-radius:10px;background:#0e2233;touch-action:manipulation;cursor:crosshair}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.row label{flex:1 1 200px}
+#board{margin-top:8px;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
+#board i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+#end{display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);align-items:center;justify-content:center;z-index:5}
+#end div{background:var(--card);padding:26px;border-radius:16px;text-align:center}
+#end h2{margin:0 0 12px}
+</style></head><body>
+<div class="wrap">
+<div id="menu">
+<h1>Eroberung</h1>
+<p class="mut">Erobere die Karte, bevor die Bots es tun.</p>
+<div class="card">
+<label>Anzahl Bots: <b id="nv">30</b>
+<input id="n" type="range" min="1" max="100" value="30"></label>
+<p class="mut">Modus Angriff: Tippe auf ein Gebiet neben deinem eigenen. Modus Stadt: Tippe auf dein Land, um eine Stadt für Gold zu bauen (mehr Truppen, mehr Gold). Im Modus Angriff schickt ein Tippen auf Land über dem Wasser ein Schiff (max. 3). Hafen: bringt Handelsschiffe und Gold. Kriegsschiff: tippe auf Wasser, es versenkt gegnerische Handelsschiffe in der Nähe. Gewinnen: 70 % der Karte oder alle Bots besiegen.</p>
+<label>Kartengröße <select id="sz"><option value="0">Klein</option><option value="1" selected>Mittel</option><option value="2">Groß</option></select></label><br><br><button id="go">Spiel starten</button>
+</div></div>
+<div id="game">
+<div class="hud"><span>Truppen <b id="hT">0</b></span><span>Gold <b id="hG">0</b></span><span>Land <b id="hP">0</b>%</span><span>Spieler übrig <b id="hA">0</b></span></div>
+<canvas id="cv"></canvas>
+<div id="msg" class="mut" style="min-height:1.4em"></div><div id="board"></div>
+<div class="row">
+<label>Angriffsstärke: <b id="rv">40</b>% deiner Truppen<input id="r" type="range" min="10" max="100" step="5" value="40"></label>
+<button class="s on" data-m="atk">Angriff</button><button class="s" data-m="city" id="bc">Stadt</button><button class="s" data-m="port">Hafen (120)</button><button class="s" data-m="navy">Kriegsschiff (150)</button><button class="s on" data-sp="1">1x</button><button class="s" data-sp="2">2x</button><button class="s" data-sp="4">4x</button>
+<button class="s" id="pz">Pause</button><button class="s" id="mn">Menü</button>
+</div></div>
+</div>
+<div id="end"><div><h2 id="et"></h2><button id="ea">Nochmal</button></div></div>
+<script>
+let base,elev,ports,trade,navy,W,H,N,img,u32,gold,cities,coast,samp,city,cityList,ships,mode='atk';const $=id=>document.getElementById(id),cv=$('cv'),ctx=cv.getContext('2d');
+
+
+let own,P,terr,troops,alive,att,tk,landN,pal,timer=null,speed=1,paused=false,nb=30;
+const rgb=(r,g,b)=>(255<<24)|(b<<16)|(g<<8)|r;
+function hsl(h,s,l){const a=s*Math.min(l,1-l),f=n=>{const k=(n+h/30)%12;return(l-a*Math.max(-1,Math.min(k-3,9-k,1)))*255|0};return[f(0),f(8),f(4)]}
+function col(p){return p===1?[255,212,0]:hsl((p*137.5)%360,.65,.5)}
+function layer(gw,gh){const g=Array.from({length:(gw+1)*(gh+1)},Math.random),s=t=>t*t*(3-2*t);
+return(x,y)=>{const u=x/W*gw,v=y/H*gh,i=u|0,j=v|0,a=s(u-i),b=s(v-j),q=(i,j)=>g[j*(gw+1)+i];
+return q(i,j)*(1-a)*(1-b)+q(i+1,j)*a*(1-b)+q(i,j+1)*(1-a)*b+q(i+1,j+1)*a*b}}
+function start(n){
+clearInterval(timer);nb=n;paused=false;$('pz').textContent='Pause';$('end').style.display='none';
+const S=[[180,110],[260,160],[360,220]][$('sz').value];W=S[0];H=S[1];N=W*H;cv.width=W;cv.height=H;img=ctx.createImageData(W,H);u32=new Uint32Array(img.data.buffer);
+const n1=layer(8,5),n2=layer(20,12),n3=layer(48,30),land=[];own=new Int16Array(N);city=new Uint8Array(N);cityList=[];elev=new Float32Array(N);ports=[];trade=[];navy=[];
+for(let y=0;y<H;y++)for(let x=0;x<W;x++){const dx=(x/W-.5)*2,dy=(y/H-.5)*2,v=.5*n1(x,y)+.3*n2(x,y)+.2*n3(x,y)-.15*(dx*dx+dy*dy)/2,i=y*W+x;elev[i]=v;
+if(v>.5){own[i]=0;land.push(i)}else own[i]=-1}
+landN=land.length;base=new Uint32Array(N);for(let i=0;i<N;i++)base[i]=tcol(i);P=n+2;terr=new Int32Array(P);troops=new Float64Array(P);alive=new Uint8Array(P);att=new Map();tk=0;gold=new Float64Array(P);cities=new Int32Array(P);coast=new Int32Array(P).fill(-1);samp=new Int32Array(P).fill(-1);ships=[];
+pal=new Uint32Array(P);pal[0]=rgb(58,63,74);for(let p=1;p<P;p++){const c=col(p);pal[p]=rgb(c[0],c[1],c[2])}
+let md=Math.sqrt(landN/P)*.9;const sx=[],sy=[];
+for(let p=1;p<P;p++){let t=0,c,cx,cy;
+for(;;){c=land[Math.random()*land.length|0];cx=c%W;cy=c/W|0;let ok=true;
+for(let k=0;k<sx.length;k++){if(Math.hypot(sx[k]-cx,sy[k]-cy)<md){ok=false;break}}
+if(ok||++t>300)break;if(t%60==0)md*=.8}
+sx.push(cx);sy.push(cy);
+for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const x=cx+dx,y=cy+dy;if(x<0||y<0||x>=W||y>=H)continue;const i=y*W+x;if(own[i]===0){own[i]=p;terr[p]++}}
+if(terr[p]>0){alive[p]=1;troops[p]=60;gold[p]=100}}
+$('menu').style.display='none';$('game').style.display='block';
+draw();hud();setTimer()}
+function setTimer(){clearInterval(timer);timer=setInterval(tick,100/speed)}
+function conq(j,o,t,def){own[j]=o;terr[o]++;if(t){terr[t]--;troops[t]=Math.max(0,troops[t]-def*.2)}if(city[j]){cities[o]++;if(t)cities[t]--}}
+function cc(p){return 150+60*cities[p]}
+function tcol(i){const e=elev[i],sh=i>W+1?Math.max(-.12,Math.min(.12,(e-elev[i-W-1])*3)):0;let r,g,b;const w=own[i]<0;
+if(w){const d=Math.max(0,Math.min(1,(e-.15)/.35));r=10+d*22;g=38+d*52;b=78+d*52}else if(e>.68){r=g=b=225}else if(e>.62){r=125;g=120;b=105}else if(e>.56){r=150;g=132;b=88}else{r=112+(e-.5)*160;g=128-(e-.5)*60;b=60}
+const f=1+sh*(w?.3:1.2);return rgb(Math.min(255,r*f)|0,Math.min(255,g*f)|0,Math.min(255,b*f)|0)}
+function adjTo(t){for(let i=0;i<N;i++)if(own[i]===1){const x=i%W;if(x>0&&own[i-1]===t||x<W-1&&own[i+1]===t||i>=W&&own[i-W]===t||i<N-W&&own[i+W]===t)return true}return false}
+function say(t){$('msg').textContent=t;setTimeout(()=>$('msg').textContent='',2500)}
+function navyPlace(i){if(own[i]!==-1)return say('Tippe auf Wasser');const pt=ports.find(q=>own[q.i]===1);if(!pt)return say('Du brauchst einen Hafen');if(gold[1]<150)return say('Zu wenig Gold (150)');if(navy.filter(s=>s.o===1).length>=5)return say('Maximal 5 Kriegsschiffe');gold[1]-=150;navy.push({o:1,x:pt.w%W,y:pt.w/W|0,g:i});hud()}
+function build(i,p){gold[p]-=cc(p);city[i]=1;cityList.push(i);cities[p]++}
+function pathOK(a,b){const ax=a%W,ay=a/W|0,bx=b%W,by=b/W|0,n=Math.ceil(Math.hypot(bx-ax,by-ay));if(n<4||n>160)return false;for(let k=2;k<n-1;k++){const x=Math.round(ax+(bx-ax)*k/n),y=Math.round(ay+(by-ay)*k/n);if(own[y*W+x]!==-1)return false}return true}
+function route(a,b,o){const ax=a%W,ay=a/W|0,bx=b%W,by=b/W|0,n=Math.ceil(Math.hypot(bx-ax,by-ay));if(n<3||n>220)return-1;let sea=false;for(let k=1;k<=n;k++){const i=Math.round(ay+(by-ay)*k/n)*W+Math.round(ax+(bx-ax)*k/n),c=own[i];if(c===-1)sea=true;else if(sea)return c===o?-1:i;else if(k>5)return-1}return-1}
+function sail(o,src,tgt,r){if(ships.filter(s=>s.o===o).length>=3)return false;const l=route(src,tgt,o);if(l<0)return false;const a=troops[o]*r;if(a<5)return false;troops[o]-=a;ships.push({o,x:src%W,y:src/W|0,t:l,a});return true}
+function wok(a,b){const ax=a%W,ay=a/W|0,bx=b%W,by=b/W|0,n=Math.ceil(Math.hypot(bx-ax,by-ay));if(n>220)return false;for(let k=1;k<n;k++)if(own[Math.round(ay+(by-ay)*k/n)*W+Math.round(ax+(bx-ax)*k/n)]!==-1)return false;return true}
+function wat(i){const x=i%W;for(const j of[i-1,i+1,i-W,i+W])if(j>=0&&j<N&&own[j]===-1&&Math.abs(j%W-x)<2)return j;return-1}
+function port(i,p){const w=wat(i);if(w<0||ports.some(q=>q.i===i))return false;gold[p]-=120;ports.push({i,w,t:Math.random()*80|0});return true}
+function trades(){for(const p of ports){const o=own[p.i];if(o<1||++p.t<80)continue;p.t=0;if(trade.length>50)continue;const q=ports[Math.random()*ports.length|0],oq=own[q.i];if(oq<1||oq===o||!wok(p.w,q.w))continue;trade.push({o,x:p.w%W,y:p.w/W|0,t:q.w,to:q})}
+for(let k=trade.length;k--;){const s=trade[k],tx=s.t%W,ty=s.t/W|0,d=Math.hypot(tx-s.x,ty-s.y);let hit=false;for(const w of navy)if(w.o!==s.o&&Math.hypot(w.x-s.x,w.y-s.y)<6){hit=true;gold[w.o]+=25;break}
+if(hit){trade.splice(k,1);continue}
+if(d>1.5){s.x+=(tx-s.x)/d*1.5;s.y+=(ty-s.y)/d*1.5}else{trade.splice(k,1);const oq=own[s.to.i];gold[s.o]+=40;if(oq>0)gold[oq]+=40}}
+for(const w of navy){if(!w.g)continue;const dx=w.g%W-w.x,dy=(w.g/W|0)-w.y,d=Math.hypot(dx,dy);if(d>1){const x=w.x+dx/d,y=w.y+dy/d;if(own[Math.round(y)*W+Math.round(x)]===-1){w.x=x;w.y=y}else w.g=0}}}
+function land(s){const o=s.o,j=s.t,t=own[j];if(t<0||t===o||!alive[o]){if(alive[o])troops[o]+=s.a;return}
+const def=t?troops[t]/Math.max(1,terr[t]):0,cost=t?1+def*.35:1,x=j%W,y=j/W|0;let a=s.a;
+for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W||Y>=H)continue;const q=Y*W+X;if(own[q]===t&&a>=cost){conq(q,o,t,def);a-=cost}}
+if(t&&terr[t]<=0){alive[t]=0;troops[t]=0}
+if(own[j]===o)att.set(o*1024+t,(att.get(o*1024+t)||0)+a);else troops[o]+=a}
+function commit(o,t,r){const a=troops[o]*r;if(a<2)return;troops[o]-=a;const k=o*1024+t;att.set(k,(att.get(k)||0)+a)}
+function tick(){
+tk++;const dec=tk%10===0,cands=new Map(),adj=dec?Array.from({length:P},()=>new Set()):null;
+for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=y*W+x,o=own[i];if(o<1)continue;if(dec&&Math.random()<.02)samp[o]=i;
+for(let d=0;d<4;d++){let j;
+if(d===0){if(x===0)continue;j=i-1}else if(d===1){if(x===W-1)continue;j=i+1}else if(d===2){if(y===0)continue;j=i-W}else{if(y===H-1)continue;j=i+W}
+const t=own[j];if(t<0){if(dec&&Math.random()<.01)coast[o]=i;continue}if(t===o)continue;
+if(dec)adj[o].add(t);
+const k=o*1024+t;if(att.has(k)){let a=cands.get(k);if(!a)cands.set(k,a=[]);a.push(j)}}}
+for(const [k,pool] of att){const o=k>>10,t=k&1023,a=cands.get(k);
+if(!a||!alive[o]||pool<1){if(alive[o])troops[o]+=pool;att.delete(k);continue}
+const def=t?troops[t]/Math.max(1,terr[t]):0,cost=t?1+def*.35:1;
+let n=Math.min(a.length,Math.floor(pool/cost),Math.ceil(Math.sqrt(terr[o])*.6+1)),got=0;
+while(n-->0&&a.length){const r=Math.random()*a.length|0,j=a[r];a[r]=a[a.length-1];a.pop();
+if(own[j]!==t)continue;conq(j,o,t,def);got++}
+
+att.set(k,pool-got*cost);
+if(t&&terr[t]<=0){alive[t]=0;troops[t]=0}}
+for(let k=ships.length;k--;){const s=ships[k],tx=s.t%W,ty=s.t/W|0,d=Math.hypot(tx-s.x,ty-s.y);if(d>2){s.x+=(tx-s.x)/d*2;s.y+=(ty-s.y)/d*2}else{ships.splice(k,1);land(s)}}
+for(let p=1;p<P;p++){if(!alive[p])continue;const cap=terr[p]*25+cities[p]*600;gold[p]+=terr[p]*.004+cities[p]*.3;
+troops[p]=Math.min(cap,troops[p]+Math.max(0,terr[p]*.03*(1-troops[p]/cap)+.05))}
+if(dec)for(let p=2;p<P;p++){
+if(!alive[p])continue;if(gold[p]>=120&&coast[p]>=0&&own[coast[p]]===p&&Math.random()<.3&&!ports.some(q=>own[q.i]===p))port(coast[p],p);if(gold[p]>=cc(p)&&samp[p]>=0&&own[samp[p]]===p&&!city[samp[p]]&&Math.random()<.5)build(samp[p],p);if(Math.random()<.35||troops[p]<Math.max(25,terr[p]*6))continue;if(Math.random()<.12&&coast[p]>=0){const j=Math.random()*N|0;if(own[j]>=0&&own[j]!==p&&sail(p,coast[p],j,.3+Math.random()*.3))continue}
+const ts=[...adj[p]];if(!ts.length)continue;let t;
+if(ts.includes(0)&&Math.random()<.7)t=0;
+else{const e=ts.filter(x=>x>0&&alive[x]).sort((a,b)=>troops[a]/terr[a]-troops[b]/terr[b]);t=e.length?e[Math.random()<.7?0:e.length*Math.random()|0]:ts[0]}
+if(t>0&&troops[t]/terr[t]>troops[p]/terr[p]*1.3&&Math.random()<.7)continue;
+commit(p,t,.25+Math.random()*.35)}
+trades();draw();if(tk%3===0)hud();
+let c=0;for(let p=1;p<P;p++)c+=alive[p];
+if(!alive[1])finish('Verloren');else if(c===1||terr[1]>=landN*.7)finish('Gewonnen!')}
+function draw(){for(let i=0;i<N;i++){const o=own[i],t=base[i];if(o<1){u32[i]=t;continue}const c=pal[o];u32[i]=rgb(((t&255)*2+(c&255)*3)/5|0,((t>>8&255)*2+(c>>8&255)*3)/5|0,((t>>16&255)*2+(c>>16&255)*3)/5|0)}
+const dot=(i,c)=>{const x=i%W,y=i/W|0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const X=x+dx,Y=y+dy;if(X>=0&&Y>=0&&X<W&&Y<H)u32[Y*W+X]=c}};
+for(const i of cityList)if(own[i]>0){dot(i,0xffffffff);u32[i]=pal[own[i]]}
+for(const s of ships){const i=Math.round(s.y)*W+Math.round(s.x);dot(i,0xff000000);u32[i]=pal[s.o]}
+for(const p of ports)if(own[p.i]>0){dot(p.i,0xff804000);u32[p.i]=0xffffffff}
+for(const s of trade)u32[Math.round(s.y)*W+Math.round(s.x)]=0xff00d7ff;
+for(const s of navy){const i=Math.round(s.y)*W+Math.round(s.x);dot(i,pal[s.o]);u32[i]=0xff000000}
+ctx.putImageData(img,0,0)}
+function hud(){let c=0;const l=[];for(let p=1;p<P;p++)if(alive[p]){c++;l.push(p)}
+l.sort((a,b)=>terr[b]-terr[a]);
+$('hT').textContent=Math.floor(troops[1]);$('hG').textContent=Math.floor(gold[1]);$('bc').textContent='Stadt ('+cc(1)+')';$('hP').textContent=(terr[1]/landN*100).toFixed(1);$('hA').textContent=c;
+$('board').innerHTML=l.slice(0,5).map(p=>{const k=pal[p],cc='rgb('+(k&255)+','+(k>>8&255)+','+(k>>16&255)+')';return'<span><i style="background:'+cc+'"></i>'+(p===1?'Du':'Bot '+(p-1))+' '+(terr[p]/landN*100).toFixed(1)+'%</span>'}).join('')}
+function finish(m){clearInterval(timer);hud();$('et').textContent=m;$('end').style.display='flex'}
+cv.addEventListener('pointerdown',e=>{if(paused||!alive[1])return;const r=cv.getBoundingClientRect(),
+x=Math.floor((e.clientX-r.left)/r.width*W),y=Math.floor((e.clientY-r.top)/r.height*H);
+if(x<0||y<0||x>=W||y>=H)return;const i=y*W+x,t=own[i];if(mode==='city'){if(t===1&&!city[i]&&gold[1]>=cc(1)){build(i,1);hud()}return}if(mode==='port'){if(t===1&&gold[1]>=120&&port(i,1))hud();else say('Hafen: eigenes Küstenfeld, 120 Gold');return}if(mode==='navy'){navyPlace(i);return}if(t<0||t===1)return;if(adjTo(t)){commit(1,t,$('r').value/100);return}{const c=[];for(let q=0;q<N;q++)if(own[q]===1){const qx=q%W,qy=q/W|0;if(qx>0&&own[q-1]===-1||qx<W-1&&own[q+1]===-1||qy>0&&own[q-W]===-1||qy<H-1&&own[q+W]===-1)c.push([Math.hypot(qx-x,qy-y),q])}c.sort((a,b)=>a[0]-b[0]);for(const [,q] of c.slice(0,60))if(sail(1,q,i,$('r').value/100)){say('Schiff unterwegs');return}say('Kein Seeweg oder schon 3 Schiffe unterwegs');return}
+commit(1,t,$('r').value/100)});
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{mode=b.dataset.m;document.querySelectorAll('[data-m]').forEach(x=>x.classList.toggle('on',x===b))});
+$('n').oninput=e=>$('nv').textContent=e.target.value;
+$('r').oninput=e=>$('rv').textContent=e.target.value;
+$('go').onclick=()=>start(+$('n').value);
+$('ea').onclick=()=>start(nb);
+$('mn').onclick=()=>{clearInterval(timer);$('game').style.display='none';$('menu').style.display='block';$('end').style.display='none'};
+$('pz').onclick=()=>{paused=!paused;$('pz').textContent=paused?'Weiter':'Pause';if(paused)clearInterval(timer);else setTimer()};
+document.querySelectorAll('[data-sp]').forEach(b=>b.onclick=()=>{speed=+b.dataset.sp;document.querySelectorAll('[data-sp]').forEach(x=>x.classList.toggle('on',x===b));if(!paused&&timer)setTimer()});
+</script></body></html>
